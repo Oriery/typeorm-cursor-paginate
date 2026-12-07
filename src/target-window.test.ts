@@ -177,7 +177,11 @@ describe("target-centered windows on SQLite", () => {
       // Replay the captured reads against this unchanged fixture to inspect the SQL result sets.
       const replay = ({ sql, parameters }: (typeof queries)[number]) =>
         db.query<Record<string, unknown>[]>(sql, parameters);
-      expect(await replay(queries[0])).toHaveLength(1);
+      expect(queries[0].sql).toMatch(/"item"\."id" = /);
+      expect(queries[0].sql).toMatch(/\bLIMIT 1$/);
+      const lookupRows = await replay(queries[0]);
+      expect(lookupRows).toHaveLength(1);
+      expect(Object.values(lookupRows[0])).toContain(target);
       for (const side of sides) {
         const descending = /ORDER BY .+ DESC/.test(side.sql);
         expect(side.sql).toMatch(descending ? /"id" </ : /"id" >/);

@@ -103,6 +103,37 @@ async function exercise(api, orm = require("typeorm")) {
       (await paginator.paginateRaw(rawQuery, { limit: 2 })).nodes,
       raw.nodes,
     );
+    const windowOptions = { target: { id: 2 }, limit: 1, noTotalCount: true };
+    const window = await paginator.paginateAround(query, windowOptions);
+    assert.deepEqual(
+      window.nodes.map((user) => user.id),
+      [3, 2, 1],
+    );
+    assert.ok(window.nodes.every((user) => user instanceof User));
+    assert.equal(window.hasPrevPage, true);
+    assert.equal(window.hasNextPage, false);
+    assert.equal(window.totalCount, null);
+    const rawWindow = await paginator.paginateRawAround(
+      rawQuery,
+      windowOptions,
+    );
+    assert.deepEqual(rawWindow, {
+      ...window,
+      nodes: [
+        { user_id: 3, display_name: "b" },
+        { user_id: 2, display_name: "c" },
+        { user_id: 1, display_name: "c" },
+      ],
+    });
+    const previous = await paginator.paginateRaw(rawQuery, {
+      pageCursor: rawWindow.prevPageCursor,
+      limit: 1,
+    });
+    assert.deepEqual(previous.nodes, [{ user_id: 4, display_name: "a" }]);
+    assert.equal(
+      await paginator.paginateAround(query, { target: { id: 5 }, limit: 1 }),
+      null,
+    );
     const unchecked = await paginator.paginate(query, {
       limit: 2,
       pageCursor: first.nextPageCursor,

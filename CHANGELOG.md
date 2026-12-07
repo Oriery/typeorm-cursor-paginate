@@ -1,5 +1,10 @@
 # Release notes
 
+## 3.1.0-rc.0
+
+- Open a scoped entity or raw result set at a complete root primary key with `CursorPaginator.paginateAround` or `paginateRawAround`. A missing, deleted or out-of-scope target returns `null`. Both methods accept the exported `CursorPaginatorAroundParams` type.
+- The required `limit` bounds neighbors independently on each side. A successful window includes its target, both checked availability flags and ordinary v3 cursors at the outer rows. Continue with the existing directional APIs. [Usage and example](docs/usage.md#open-a-window-around-a-known-record).
+
 ## 3.0.1
 
 - Restore npm download statistics and the license badge in the README. The download badge explicitly shows the last 18 months, matching the current provider's reporting window.
