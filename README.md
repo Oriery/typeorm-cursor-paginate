@@ -99,7 +99,7 @@ Keep authorization and filtering in the query, as `ownerId` does above, and rest
 
 ## Page results and options
 
-Every call returns a `Paginated<T>` object:
+A directional call returns a `Paginated<T>` object.
 
 | Field                               | Meaning                                                                                                                      |
 | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -109,6 +109,8 @@ Every call returns a `Paginated<T>` object:
 | `totalCount`                        | The number of matching root records across the query, before applying the cursor; `null` when counting is disabled.          |
 
 Use availability flags to decide whether to show a navigation control. A cursor can still exist when its flag is false, allowing a later refresh beyond that boundary. See [empty pages and availability](docs/core-contract.md#page-availability-and-empty-pages) for the edge cases.
+
+To open the list at a known root, use `paginator.paginateAround(query, { target: { id }, limit: 10 })`. This returns up to ten neighbors on each side plus the target, or `null` if the scoped query cannot find it. Use the returned cursors for ordinary directional navigation. [Target window example](docs/usage.md#open-a-window-around-a-known-record).
 
 Pass these options to `paginator.paginate(query, options)`:
 
@@ -150,7 +152,7 @@ Use the package root for imports. The [usage guide](docs/usage.md#imports-and-ty
 
 ## How it compares
 
-- **TypeORM's offset pagination:** [`skip` and `take`](https://typeorm.io/docs/query-builder/select-query-builder#using-pagination) address a numbered slice of results. This package adds keyset pagination: navigation follows ordered values stored in an opaque cursor. It suits sequential browsing; it does not offer page numbers or arbitrary page jumps.
+- **TypeORM's offset pagination:** [`skip` and `take`](https://typeorm.io/docs/query-builder/select-query-builder#using-pagination) address a numbered slice of results. This package adds keyset pagination: navigation follows ordered values stored in an opaque cursor. It supports sequential browsing and opening a window at a known root identity.
 - **[`typeorm-paginator`](https://github.com/wan2land/typeorm-paginator):** this project's predecessor provides both cursor and numbered-page APIs, with separate next/previous cursor inputs. This fork focuses on cursor pagination, uses one directional `pageCursor`, and accepts TypeORM-style per-column ordering.
 - **[`typeorm-cursor-pagination`](https://github.com/benjamin658/typeorm-cursor-pagination):** its documented API uses `paginationKeys`, a shared ordering direction, and separate before/after cursors. Here each column can have its own direction and NULL placement, while direction travels inside the cursor.
 

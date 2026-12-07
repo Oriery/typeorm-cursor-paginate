@@ -35,6 +35,22 @@ export interface CursorPaginatorPaginateParams {
   noOppositePageCheck?: boolean;
 }
 
+export interface CursorPaginatorAroundParams {
+  /** Complete root primary key, keyed by property path, in database representation. */
+  target: Readonly<Record<string, Exclude<CursorValue, null>>>;
+  /** Positive safe integer. Return at most this many neighbors per side, plus the target. */
+  limit: number;
+  noTotalCount?: boolean;
+  /** Both sides always supply lookahead. */
+  noOppositePageCheck?: never;
+  pageCursor?: never;
+}
+
+interface SelectedRoot {
+  values: CursorValue[];
+  row: Record<string, unknown>;
+}
+
 interface ResolvedOrder extends NormalizedOrder, ValueColumn {
   expression: string;
   valueExpression: string;
@@ -112,6 +128,110 @@ export class CursorPaginator<TEntity extends ObjectLiteral> {
     return this.run<TRaw>(qb, params, true);
   }
 
+  /** Open a scoped entity window with up to limit neighbors on each side. */
+  paginateAround(
+    qb: SelectQueryBuilder<TEntity>,
+    params: CursorPaginatorAroundParams,
+  ): Promise<Paginated<TEntity> | null> {
+    return this.runAround<TEntity>(qb, params, false);
+  }
+
+  /** Open a raw root-row window with up to limit neighbors on each side. */
+  paginateRawAround<TRaw extends ObjectLiteral = Record<string, unknown>>(
+    qb: SelectQueryBuilder<TEntity>,
+    params: CursorPaginatorAroundParams,
+  ): Promise<Paginated<TRaw> | null> {
+    return this.runAround<TRaw>(qb, params, true);
+  }
+
+  private async runAround<TNode>(
+    caller: SelectQueryBuilder<TEntity>,
+    params: CursorPaginatorAroundParams,
+    raw: boolean,
+  ): Promise<Paginated<TNode> | null> {
+    const limit = params?.limit;
+    if (!Number.isSafeInteger(limit) || limit <= 0)
+      throw new PaginationInputError(
+        "INVALID_LIMIT",
+        "A target window requires a positive safe integer limit",
+      );
+    if (
+      params.pageCursor !== undefined ||
+      params.noOppositePageCheck !== undefined
+    )
+      throw new PaginationInputError(
+        "INVALID_OPTION",
+        "pageCursor and noOppositePageCheck are directional options",
+      );
+
+    const base = caller.clone();
+    const orders = this.resolveQuery(base, raw);
+    const primary = orders.filter((order) => order.column.isPrimary);
+    const key = params.target;
+    if (
+      !isRecord(key) ||
+      Reflect.ownKeys(key).length !== primary.length ||
+      primary.some((order) => !Object.hasOwn(key, order.key))
+    )
+      throw new PaginationInputError(
+        "INVALID_TARGET",
+        "Supply exactly the root primary-key property paths",
+      );
+
+    const lookup = base.clone().limit(1);
+    const terms = primary.map((order) => {
+      const value = validateValue(key[order.key], order, "INVALID_TARGET");
+      return `${order.expression} = ${this.parameter(lookup, value)}`;
+    });
+    this.addPredicate(lookup, terms.join(" AND "));
+    const {
+      roots: [target],
+    } = await this.readRoots(lookup, orders, raw);
+    if (!target) return null;
+
+    const before = await this.readSide(
+      base,
+      orders,
+      raw,
+      false,
+      limit,
+      target.values,
+    );
+    const after = await this.readSide(
+      base,
+      orders,
+      raw,
+      true,
+      limit,
+      target.values,
+    );
+    const roots = [...before.roots, target, ...after.roots];
+    const { nodes, values } = await this.loadNodes<TNode>(
+      base,
+      orders,
+      raw,
+      roots,
+    );
+    // The scoped hydration read can observe a target deletion or a change in visibility.
+    if (
+      !raw &&
+      !values.some((tuple) =>
+        orders.every(
+          (order, i) =>
+            !order.column.isPrimary || tuple[i] === target.values[i],
+        ),
+      )
+    )
+      return null;
+    return {
+      nodes,
+      ...this.cursors(values),
+      hasPrevPage: before.hasMore,
+      hasNextPage: after.hasMore,
+      totalCount: params.noTotalCount ? null : await this.count(base, orders),
+    };
+  }
+
   private async run<TNode>(
     caller: SelectQueryBuilder<TEntity>,
     params: CursorPaginatorPaginateParams,
@@ -140,59 +260,20 @@ export class CursorPaginator<TEntity extends ObjectLiteral> {
         ? null
         : this.parseCursor(params.pageCursor, orders);
     const next = cursor?.direction !== "prev";
-    const pageQuery = base.clone();
-    if (cursor)
-      this.addPredicate(
-        pageQuery,
-        this.predicate(pageQuery, orders, cursor.values, next),
-      );
-
-    // Only root columns enter the distinct key query, so to-many fan-out cannot consume a page.
-    if (!raw) pageQuery.select([]).distinct(true);
-    const aliases = this.addBoundaries(pageQuery, orders, !raw);
-    this.orderQuery(pageQuery, orders, next);
-    // MAX_SAFE_INTEGER + 1 is exactly representable; no extra item can realistically reach this bound.
-    if (limit !== undefined) pageQuery.limit(limit + 1);
-    const rows = await pageQuery.getRawMany<Record<string, unknown>>();
-    const hasMore = limit !== undefined && rows.length > limit;
-    if (hasMore) rows.pop();
-    if (!next) rows.reverse();
-    let values = rows.map((row) =>
-      orders.map((order, i) => validateValue(row[aliases[i]], order, false)),
+    const { roots, hasMore } = await this.readSide(
+      base,
+      orders,
+      raw,
+      next,
+      limit,
+      cursor?.values,
     );
-    let nodes: TNode[];
-    if (raw) {
-      nodes = rows.map((row) => {
-        const publicRow = { ...row };
-        for (const alias of aliases) delete publicRow[alias];
-        return publicRow as TNode;
-      });
-    } else if (rows.length) {
-      const indices = base.expressionMap.mainAlias!.metadata.primaryColumns.map(
-        (column) => orders.findIndex((order) => order.column === column),
-      );
-      const identities = values.map((tuple) =>
-        indices.map((index) => tuple[index]).join("_"),
-      );
-      // TypeORM joins composite identity values with underscores during hydration.
-      // Isolate only colliding tuples rather than merging two distinct root entities.
-      const batchSize =
-        new Set(identities).size === identities.length
-          ? Math.max(1, Math.min(200, Math.floor(800 / indices.length)))
-          : 1;
-      // Bound hydration SQL even in unlimited mode (SQLite expression/parameter limits).
-      const batches: CursorValue[][][] = [];
-      for (let i = 0; i < values.length; i += batchSize)
-        batches.push(values.slice(i, i + batchSize));
-      const hydratedValues: CursorValue[][] = [];
-      nodes = [];
-      for (const batch of batches) {
-        const hydrated = await this.hydrate<TNode>(base, orders, batch);
-        nodes.push(...hydrated.nodes);
-        hydratedValues.push(...hydrated.values);
-      }
-      values = hydratedValues;
-    } else nodes = [];
+    const { nodes, values } = await this.loadNodes<TNode>(
+      base,
+      orders,
+      raw,
+      roots,
+    );
 
     const hasRequestedPage = values.length > 0 && hasMore;
     let hasPrevPage: boolean | null = next ? false : hasRequestedPage;
@@ -225,6 +306,12 @@ export class CursorPaginator<TEntity extends ObjectLiteral> {
       nodes,
       hasPrevPage,
       hasNextPage,
+      ...this.cursors(values),
+    };
+  }
+
+  private cursors(values: CursorValue[][]) {
+    return {
       prevPageCursor: values.length
         ? this.stringifyCursor(values[0], "prev")
         : null,
@@ -232,6 +319,81 @@ export class CursorPaginator<TEntity extends ObjectLiteral> {
         ? this.stringifyCursor(values[values.length - 1], "next")
         : null,
     };
+  }
+
+  private async readSide(
+    base: SelectQueryBuilder<TEntity>,
+    orders: ResolvedOrder[],
+    raw: boolean,
+    next: boolean,
+    limit: number | undefined,
+    boundary?: CursorValue[],
+  ) {
+    const query = base.clone();
+    if (boundary)
+      this.addPredicate(query, this.predicate(query, orders, boundary, next));
+    this.orderQuery(query, orders, next);
+    const side = await this.readRoots(query, orders, raw, limit);
+    if (!next) side.roots.reverse();
+    return side;
+  }
+
+  private async readRoots(
+    query: SelectQueryBuilder<TEntity>,
+    orders: ResolvedOrder[],
+    raw: boolean,
+    lookaheadLimit?: number,
+  ): Promise<{ roots: SelectedRoot[]; hasMore: boolean }> {
+    // Only root columns enter the distinct key query, so to-many fan-out cannot consume a page.
+    if (!raw) query.select([]).distinct(true);
+    const aliases = this.addBoundaries(query, orders, !raw);
+    if (lookaheadLimit !== undefined) query.limit(lookaheadLimit + 1);
+    const rows = await query.getRawMany<Record<string, unknown>>();
+    const hasMore =
+      lookaheadLimit !== undefined && rows.length > lookaheadLimit;
+    const retained = hasMore ? rows.slice(0, -1) : rows;
+    const roots = retained.map((row) => {
+      const values = orders.map((order, i) =>
+        validateValue(row[aliases[i]], order),
+      );
+      if (!raw) return { row, values };
+      // TypeORM subscribers can retain or freeze the original driver rows.
+      const projection = { ...row };
+      for (const alias of aliases) delete projection[alias];
+      return { row: projection, values };
+    });
+    return { roots, hasMore };
+  }
+
+  private async loadNodes<TNode>(
+    base: SelectQueryBuilder<TEntity>,
+    orders: ResolvedOrder[],
+    raw: boolean,
+    roots: SelectedRoot[],
+  ): Promise<{ nodes: TNode[]; values: CursorValue[][] }> {
+    const values = roots.map((root) => root.values);
+    if (raw) return { nodes: roots.map((root) => root.row as TNode), values };
+    const indices = base.expressionMap.mainAlias!.metadata.primaryColumns.map(
+      (column) => orders.findIndex((order) => order.column === column),
+    );
+    const identities = values.map((tuple) =>
+      indices.map((index) => tuple[index]).join("_"),
+    );
+    // TypeORM joins composite identity values with underscores during hydration.
+    // Isolate colliding tuples rather than merging two distinct root entities.
+    const batchSize =
+      new Set(identities).size === identities.length
+        ? Math.max(1, Math.min(200, Math.floor(800 / indices.length)))
+        : 1;
+    const nodes: TNode[] = [];
+    const hydratedValues: CursorValue[][] = [];
+    for (let i = 0; i < values.length; i += batchSize) {
+      const batch = values.slice(i, i + batchSize);
+      const hydrated = await this.hydrate<TNode>(base, orders, batch);
+      nodes.push(...hydrated.nodes);
+      hydratedValues.push(...hydrated.values);
+    }
+    return { nodes, values: hydratedValues };
   }
 
   private async hydrate<TNode>(
@@ -321,7 +483,7 @@ export class CursorPaginator<TEntity extends ObjectLiteral> {
     const values: CursorValue[][] = [];
     for (const row of hydrated.raw as Record<string, unknown>[]) {
       const tuple = orders.map((order, i) =>
-        validateValue(row[hydrationAliases[i]], order, false),
+        validateValue(row[hydrationAliases[i]], order),
       );
       const identity = JSON.stringify(primary.map(({ index }) => tuple[index]));
       if (!seen.has(identity)) {
@@ -804,7 +966,7 @@ export class CursorPaginator<TEntity extends ObjectLiteral> {
     )
       invalid();
     const values = Array.from(envelope.values as unknown[]).map(
-      (value, index) => validateValue(value, orders[index], true),
+      (value, index) => validateValue(value, orders[index], "INVALID_CURSOR"),
     );
     return {
       version: 3,

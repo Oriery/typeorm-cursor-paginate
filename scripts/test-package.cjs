@@ -135,6 +135,9 @@ function writeDocumentationExamples() {
   }
   const entity = example("async function readUsers(");
   const navigation = example("const first = await readUsers(");
+  const targetWindow = example(
+    "const window = await paginator.paginateAround(",
+  );
   const codec = example(
     "class JsonCursorTransformer implements CursorTransformer",
   );
@@ -203,6 +206,19 @@ async function verifyReadme() {
     assert.deepEqual(customFirst.nodes.map(user => user.id), [1, 2]);
     assert.deepEqual(customSecond.nodes.map(user => user.id), [3, 4]);
     await assert.rejects(custom.paginate(query, { pageCursor: "v3:[]" }), error => error instanceof ExampleInputError && error.code === "INVALID_CURSOR");
+    {
+      await dataSource.getRepository(User).insert(
+        Array.from({ length: 11 }, (_, i) => ({ id: i + 6, name: "d", ownerId: 7 })),
+      );
+      ${targetWindow}
+      assert.ok(window);
+      assert.deepEqual(window.nodes.map(user => user.id), [4, 3, 2, 1, 16, 15, 14, 13, 12, 11, 10, 9, 8]);
+      assert.equal(window.hasPrevPage, false);
+      assert.equal(window.hasNextPage, true);
+      assert.equal(window.totalCount, 15);
+      const next = await paginator.paginate(query, { pageCursor: window.nextPageCursor, limit: 10 });
+      assert.deepEqual(next.nodes.map(user => user.id), [7, 6]);
+    }
   } finally { await dataSource.destroy(); }
 }
 verifyReadme().then(() => console.log("All installed README and usage-guide TypeScript examples passed"), error => { console.error(error); process.exitCode = 1; });

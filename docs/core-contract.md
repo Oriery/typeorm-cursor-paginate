@@ -33,6 +33,8 @@ Direct predicate subqueries remain supported when their parameters are attached 
 
 The paginator owns ordering and limits. Combining a preconfigured limit or order with keyset pagination was rejected because it changes the traversal boundary or applies two independent pagination schemes. The library also declines to infer the cardinality of arbitrary joins or reinterpret aggregates as entities.
 
+The same shape rules apply to target windows. Use `paginateAround` for entity projections and `paginateRawAround` for raw projections.
+
 ## Ordering and uniqueness
 
 The order tuple must explicitly include **every root primary-key column**, including composite or embedded primary keys. Other fields may precede or follow them. Unique indexes are not used as an alternative proof, and the paginator never silently appends a key. This policy makes a total order verifiable from metadata without changing caller-specified ordering.
@@ -132,7 +134,17 @@ Partial entity selections must include at least one root column. Required sort f
 
 Raw mode returns the caller's SQL projection with its aliases and driver values, not a hydrated `TEntity`. Use `paginateRaw<TRaw>` or standalone `paginateRaw<TRaw, TEntity>` to state that projection; omitting either API's output type yields `Record<string, unknown>`. Raw mode limits SQL rows directly because its supported to-one joins preserve one row per root. To-many raw joins are rejected instead of returning an arbitrary child row or claiming root limits over a multiplying result.
 
-For both modes, `totalCount` is the number of matching root records before applying the cursor, independent of direction and page limit. Joined multiplicity does not increase it. Composite root identities are counted as distinct SQL tuples, not concatenated strings. `noTotalCount` defaults to `false`; setting it to `true` yields `null` and suppresses the count read only.
+For both modes, `totalCount` counts all matching root records in the caller’s scope, independently of target, cursor, direction and limit. Joined multiplicity does not increase it. Composite root identities are counted as distinct SQL tuples, not concatenated strings. `noTotalCount` defaults to `false`; setting it to `true` yields `null` and suppresses the count read only.
+
+## Target-centered windows
+
+`paginator.paginateAround(query, { target, limit, noTotalCount? })` returns `Promise<Paginated<TEntity> | null>`. Its raw counterpart, `paginator.paginateRawAround<TRaw>(query, options)`, returns `Promise<Paginated<TRaw> | null>`. The required positive safe integer `limit` is the maximum number of neighbors **on each side**. The target occupies one additional place.
+
+Supply exactly the root primary-key property paths in a flat object. For example, `{ "group.id": 7, sequence: "9007199254740993" }` identifies an embedded integer and PostgreSQL bigint composite key. Components use the column’s [database representation](#database-values-and-precision). The library binds those values within a clone of the caller’s scoped query, including its filters and joins. A missing, deleted, or inaccessible target yields `null` after the lookup.
+
+For an unchanged dataset, the nodes are the nearest predecessors, the target once, and the nearest successors, all in the configured order. Descending columns and NULL placement define precedence just as they do in directional navigation. The two reads each stop at `limit + 1`. An extra root supplies that side’s boolean availability flag and is discarded before entity hydration. Each side keeps its own allowance. With `limit: 10`, an interior target can return 21 nodes, a target with two predecessors and ten or more successors returns 13, the first with ten or more successors returns 11, and an isolated target returns one.
+
+Both outer nodes supply ordinary v3 cursors, including when their flag is false. Pass either cursor to `paginate` or `paginateRaw` with the same scope and order. That directional request’s limit again bounds the entire page. Target windows always examine both sides, so a defined `noOppositePageCheck` (including `false`) or `pageCursor` is an input error. See the [usage example](usage.md#open-a-window-around-a-known-record).
 
 ## Page availability and empty pages
 
@@ -146,7 +158,7 @@ By default, for an unchanged matching dataset, flags report actual availability 
 | Forward cursor                           | `null`               | Known from lookahead |
 | Backward cursor                          | Known from lookahead | `null`               |
 
-The instance and standalone entity/raw APIs have overloads preserving `Paginated<TNode>` for default or literal-`false` calls. Literal `true`, a dynamic boolean, or a variable typed as the broad `CursorPaginatorPaginateParams`/`PaginateOptions` returns `Paginated<TNode, boolean | null>`. Both properties are nullable in that type because the cursor's direction is encoded at runtime, although at least the requested-direction flag is always known. Preserve `false` as a literal in reusable options when a statically checked result is required. An opted-out call without a cursor also has known runtime flags, but retains the broader static result type.
+The directional instance and standalone entity/raw APIs have overloads preserving `Paginated<TNode>` for default or literal-`false` calls. Literal `true`, a dynamic boolean, or a variable typed as the broad `CursorPaginatorPaginateParams`/`PaginateOptions` returns `Paginated<TNode, boolean | null>`. Both properties are nullable in that type because the cursor's direction is encoded at runtime, although at least the requested-direction flag is always known. Preserve `false` as a literal in reusable options when a statically checked result is required. An opted-out call without a cursor also has known runtime flags, but retains the broader static result type.
 
 TypeScript can report TS7022 when a loop feeds `page.nextPageCursor` back into the input cursor and tries to infer the overloaded call's result at the same time. Break that inference cycle with an explicit page annotation:
 
@@ -172,6 +184,8 @@ An empty page has `nodes: []` and both cursors `null`. With no input cursor, bot
 
 Key selection, entity hydration, availability probing, and counting are separate reads. The paginator does not start a transaction or promise a snapshot across them. Concurrent inserts, deletes, or ordering-field updates can change the returned page, flags, and count between reads. A root deleted before hydration can leave a short page; a count may reflect a later dataset than the page. For a consistent snapshot, supply a query bound to a caller-managed transaction with appropriate database isolation. A transaction alone is not a cross-request snapshot guarantee.
 
+For a window, each neighbor read seeks from the exact tuple seen at target lookup. A move between reads can make a root appear twice or leave a gap. Deleting a neighbor can shorten the result. Raw windows retain the target row read at lookup. Entity windows return `null` if scoped hydration can no longer find the target. A later change can still make flags and counts refer to different states. The same caller-managed snapshot contract applies.
+
 For entity pages fitting one hydration batch, the costs below exclude TypeORM listeners/subscribers and database work performed by application code. The opposite check is enabled unless explicitly disabled:
 
 | Page operation                               | Database reads                                                                                       |
@@ -181,7 +195,10 @@ For entity pages fitting one hydration batch, the costs below exclude TypeORM li
 | Raw page without an input cursor             | Page read: 1                                                                                         |
 | Raw page with an input cursor                | Page read + opposite probe: 2; **1** with `noOppositePageCheck: true`                                |
 | Empty entity page                            | No hydration; key read plus an opposite probe only when a cursor was provided and checks are enabled |
-| Total count enabled                          | Add 1 to the applicable row                                                                          |
+| Successful entity window                     | 1 scoped target lookup + 2 neighbor key reads + 1 hydration = 4                                      |
+| Successful raw window                        | 1 scoped target row + 2 neighbor projection reads = 3                                                |
+| Target absent at lookup                      | 1 lookup, including when counting is enabled                                                         |
+| Total count enabled                          | Add 1 for a returned page or window                                                                  |
 
 Larger entity pages add one hydration read for each additional batch. With `K` root primary-key columns, the normal batch size is `min(200, floor(800 / K))` roots, with a minimum of one. An exceptional fallback isolates roots whose composite keys would collide in TypeORM's delimiter-based grouping, such as `("a_b", "c")` and `("a", "b_c")`. When that ambiguity occurs, separate root hydration reads prevent silent entity merging; hydration can cost one read per retained root. This exception concerns ORM grouping, not cursor identity or SQL count uniqueness.
 
@@ -193,20 +210,32 @@ The public `PaginationInputError` has a stable `name` and `code`; message wordin
 
 | Code                         | Meaning                                                                                                                                         |
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `INVALID_OPTION`             | The removed `transformer` option, a malformed `cursorTransformer`, or a `noOppositePageCheck` value other than boolean/undefined was supplied.  |
-| `INVALID_LIMIT`              | Limit is not an omitted value or a positive finite safe integer.                                                                                |
+| `INVALID_OPTION`             | Invalid codec options or invalid directional options, including `pageCursor` or `noOppositePageCheck` supplied to a target window.              |
+| `INVALID_LIMIT`              | Limit must be a positive safe integer. Only directional requests accept omission.                                                               |
+| `INVALID_TARGET`             | Window target is malformed, has missing or extra primary-key components, or contains an invalid key value.                                      |
 | `INVALID_ORDER`              | Empty, duplicate, unknown, or invalid ordering; required primary-key components are missing.                                                    |
 | `INVALID_CURSOR`             | Encoding, envelope, direction, ordering compatibility, or external boundary-value validation failed; also codec parsing/serialization failures. |
 | `UNSUPPORTED_CURSOR_VERSION` | Legacy or unsupported token version; restart pagination.                                                                                        |
 | `UNSUPPORTED_QUERY`          | Entity mismatch, unsupported driver/query shape, ambiguous projection, or hydration that cannot represent one entity per root.                  |
 | `UNSUPPORTED_VALUE`          | Unsupported ordering storage type, unsupported value read from the database, or an output cursor that exceeds the bound.                        |
 
-Constructor-level order errors are synchronous. Query metadata, limits, and external cursor input are checked before pagination SQL executes. Invalid stored values can only be discovered after reading them, and are rejected at boundary extraction. This contract does not turn unrelated SQL, connectivity, permission, or application-subscriber failures into pagination-input errors.
+Constructor-level order errors are synchronous. Query metadata, limits, target keys, and external cursor input are checked before pagination SQL executes. Invalid stored values can only be discovered after reading them, and are rejected at boundary extraction. This contract does not turn unrelated SQL, connectivity, permission, or application-subscriber failures into pagination-input errors.
 
 ## Validation and measured costs
 
 The suites use actual SQLite and PostgreSQL databases. Coverage includes complete forward/backward traversal, immutable caller builders, authorization parameter collisions, ungrouped OR predicates, mixed directions and NULLs, deleted boundaries and opposite pages, raw aliases, joined fan-out, partial projections, malformed inputs, composite identities, and count suppression. PostgreSQL fixtures include differing process/database timezones, a DST boundary, equal timestamps, milliseconds/microseconds, exact numeric/bigint values, and non-idempotent column transformers.
 
 In the PostgreSQL fixture with 10,007 matching roots and page limit 2, the root-key query returned 3 tuples, hydration of the 2 retained roots returned 4 joined rows, and the opposite availability probe returned 1 row using an index plan. This verifies the measured query behavior, not a constant bound on scanned rows or joined collections. The tests also measure actual read counts: `noTotalCount` removes COUNT SQL independently of availability, and `noOppositePageCheck: true` removes exactly one opposite probe on cursor requests while retaining requested-direction flags, projections, and cursors. SQLite and PostgreSQL tests cover the default and opted-out modes in both directions, including empty pages; compile-time assertions preserve default boolean flags and honest nullable/raw output types.
+
+The window fixtures capture and replay the executed SQL on unchanged data with `limit: 10`. Each call below ran a single primary-key lookup, two strict neighbor reads using the target boundary and one hydration read. The key counts include each side’s lookahead. Hydrated roots match the returned identities exactly.
+
+| Database and scoped roots | Target position        | Predecessor / successor keys read | Hydrated roots | Joined rows hydrated | Count reads | Total reads |
+| ------------------------- | ---------------------- | --------------------------------: | -------------: | -------------------: | ----------: | ----------: |
+| SQLite, 1,000             | ID 900, interior       |                           11 / 11 |             21 |                   42 |           1 |           5 |
+| SQLite, 1,000             | ID 3, two predecessors |                            2 / 11 |             13 |                   26 |           1 |           5 |
+| PostgreSQL, 10,006        | ID 9000, interior      |                           11 / 11 |             21 |                   21 |           1 |           5 |
+| PostgreSQL, 10,006        | ID 3, two predecessors |                            2 / 11 |             13 |                   15 |           0 |           4 |
+
+The distant lookup uses the target identity directly. Neither fixture walked prior pages, used an offset or filled unused places on the short side. These measurements count statements and rows returned by SQL. Rows scanned depend on the query plan.
 
 Run the commands in the [contributor guide](https://github.com/Oriery/typeorm-cursor-paginate/blob/main/CONTRIBUTING.md#run-focused-checks). PostgreSQL requires `npm run test:postgres` or an explicitly configured test URL; the SQLite-only test run is not evidence for timestamp correctness. Validation results and release follow-ups are recorded in [the backlog](https://github.com/Oriery/typeorm-cursor-paginate/blob/main/todo.md).

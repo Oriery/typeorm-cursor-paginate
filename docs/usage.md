@@ -5,6 +5,7 @@ Start with the [README quick start](../README.md#quick-start) for an entity, sco
 ## Contents
 
 - [Use a standalone function](#use-a-standalone-function)
+- [Open a window around a known record](#open-a-window-around-a-known-record)
 - [Choose ordering and NULL placement](#choose-ordering-and-null-placement)
 - [Skip counts and opposite-page checks](#skip-counts-and-opposite-page-checks)
 - [Return a raw projection](#return-a-raw-projection)
@@ -27,6 +28,27 @@ const page = await paginate(User, query, {
 ```
 
 The entity argument must match the query's root entity. The standalone function clones the builder and follows the same ordering, validation and result contracts as the class.
+
+## Open a window around a known record
+
+Use `paginator.paginateAround(query, { target, limit, noTotalCount? })` when you know a root record's primary key. The required positive safe integer `limit` is the maximum number of neighbors **on each side**. The target occupies one additional place. Predecessors and successors follow the paginator's configured order, including descending columns.
+
+Suppose the quick-start dataset has eleven more visible users whose names sort after `"c"`. In the configured order, user 2 has two predecessors and twelve successors.
+
+```typescript
+const window = await paginator.paginateAround(query, {
+  target: { id: 2 },
+  limit: 10,
+});
+// The 13 users are the two predecessors, user 2, then ten successors.
+// hasPrevPage is false, hasNextPage is true, and totalCount is 15.
+```
+
+Each side keeps its own allowance. The paginator reads at most one extra root per side to determine whether more roots exist beyond the window. Pass `window.nextPageCursor` or `window.prevPageCursor` to `paginator.paginate` for a directional page. There, `limit: 10` returns up to ten nodes in total. Both flags on a successful window are booleans. Window requests reject a supplied `pageCursor` or `noOppositePageCheck` value with `INVALID_OPTION`. Set `noTotalCount: true` to skip counting and receive `totalCount: null`.
+
+The method returns `null` when the target lookup finds no matching root, including a deleted user or one outside the query's authorization filters. Check for `null` before reading the window. For composite keys, supply every primary-key property path in one flat object, for example `target: { "tenant.id": 7, sequence: "9007199254740993" }` for an embedded tenant key and a PostgreSQL bigint. Use the column's database representation for each component. An incomplete key, an extra field or an invalid component produces `INVALID_TARGET`.
+
+Use `paginator.paginateRawAround<TRaw>(rawQuery, options)` for the same window over a raw projection and `paginateRaw` to follow its cursors. Entity and raw windows accept the same [joins and projections](core-contract.md#supported-queries-and-ownership) as their directional counterparts. Target lookup, neighbor reads, hydration and counting can see intervening writes. Bind the query to a transaction with suitable isolation when the window must represent one snapshot.
 
 ## Choose ordering and NULL placement
 
@@ -122,5 +144,5 @@ A codec must preserve the complete envelope and database values. Do not convert 
 Import runtime values from the package root: `CursorPaginator`, `paginate`, `paginateRaw`, `PaginationInputError`, `Base64Transformer` and `JsonTransformer`.
 The default ESM export aliases `paginate`; in CommonJS, `require("typeorm-cursor-paginate")` returns a namespace and `.default` is the function. Both formats share one implementation, including constructor identity for `instanceof` checks.
 
-Use `import type` for `Paginated`, `PaginateOptions`, `CursorPaginatorParams`, `CursorPaginatorPaginateParams`, `Order`, `OrderBy`, `NormalizedOrder`, `CursorEnvelope`, `CursorValue`, `CursorTransformer` and `PaginationInputErrorCode`.
+Use `import type` for `Paginated`, `PaginateOptions`, `CursorPaginatorParams`, `CursorPaginatorPaginateParams`, `CursorPaginatorAroundParams`, `Order`, `OrderBy`, `NormalizedOrder`, `CursorEnvelope`, `CursorValue`, `CursorTransformer` and `PaginationInputErrorCode`.
 These names have no runtime values. The only additional public subpath is `typeorm-cursor-paginate/package.json`; deep `lib/...` and `src/...` imports are blocked.

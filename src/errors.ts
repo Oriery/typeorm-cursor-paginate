@@ -1,4 +1,5 @@
 export type PaginationInputErrorCode =
+  | "INVALID_TARGET"
   | "INVALID_CURSOR"
   | "UNSUPPORTED_CURSOR_VERSION"
   | "INVALID_LIMIT"

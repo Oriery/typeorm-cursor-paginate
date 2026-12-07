@@ -6,6 +6,7 @@ import paginateDefault, {
   paginate,
   paginateRaw,
   type CursorEnvelope,
+  type CursorPaginatorAroundParams,
   type CursorPaginatorPaginateParams,
   type CursorPaginatorParams,
   type CursorTransformer,
@@ -54,6 +55,32 @@ const pageOptions: CursorPaginatorPaginateParams = {
 const code: PaginationInputErrorCode = "UNSUPPORTED_CURSOR_VERSION";
 const error: Error = new PaginationInputError(code, "Restart pagination");
 const paginator = new CursorPaginator(User, settings);
+
+const windowOptions: CursorPaginatorAroundParams = {
+  target: { id: 2 },
+  limit: 10,
+  noTotalCount: dynamic,
+};
+const targetErrorCode: PaginationInputErrorCode = "INVALID_TARGET";
+const window = paginator.paginateAround(query, windowOptions);
+const checkedWindow: Promise<Paginated<User> | null> = window;
+// @ts-expect-error The target can be absent from the scoped query.
+const alwaysFound: Promise<Paginated<User>> = window;
+const rawWindow: Promise<Paginated<RawUser> | null> =
+  paginator.paginateRawAround<RawUser>(query, windowOptions);
+const inferredRawWindow = paginator.paginateRawAround(query, windowOptions);
+// @ts-expect-error Undeclared raw window fields have unknown values.
+const inferredAsStrings: Promise<Paginated<Record<string, string>> | null> =
+  inferredRawWindow;
+// @ts-expect-error Windows require a per-side limit.
+paginator.paginateAround(query, { target: { id: 2 } });
+// @ts-expect-error Windows require a target identity.
+paginator.paginateAround(query, { limit: 10 });
+const directionalOptions = { ...windowOptions, noOppositePageCheck: false };
+// @ts-expect-error Both sides of a window are checked.
+paginator.paginateAround(query, directionalOptions);
+// @ts-expect-error A window starts at a primary key.
+paginator.paginateRawAround(query, { ...windowOptions, pageCursor: "v3:..." });
 
 const ordinary: Promise<Paginated<User>> = paginator.paginate(query);
 const ordinaryFalse: Promise<Paginated<User>> = paginator.paginate(query, {

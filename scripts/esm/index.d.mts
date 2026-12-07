@@ -18,6 +18,7 @@ export type {
   CursorTransformer,
   PaginateOptions,
   PaginationInputErrorCode,
+  CursorPaginatorAroundParams,
   CursorPaginatorParams,
   CursorPaginatorPaginateParams,
 } from "./index.js";

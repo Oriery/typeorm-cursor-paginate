@@ -25,7 +25,7 @@ export interface Paginated<
   TNode,
   TAvailability extends boolean | null = boolean,
 > {
-  /** Matching root rows before the cursor; null when noTotalCount is true. */
+  /** Total roots in the caller’s scope. Null when noTotalCount is true. */
   readonly totalCount: number | null;
   /** Availability at the corresponding read; null only when an opposite check is skipped. */
   readonly hasPrevPage: TAvailability;
