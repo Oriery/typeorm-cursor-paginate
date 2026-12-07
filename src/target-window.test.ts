@@ -5,6 +5,7 @@ import {
   ManyToOne,
   OneToMany,
   PrimaryColumn,
+  type EntitySubscriberInterface,
   type Logger,
 } from "typeorm";
 import { CursorPaginator } from "./index";
@@ -297,6 +298,38 @@ describe("target-centered windows on SQLite", () => {
       }
     },
   );
+
+  it("keeps raw rows observed by afterQuery subscribers intact", async () => {
+    let observed = 0;
+    const subscriber: EntitySubscriberInterface = {
+      afterQuery({ rawResults }) {
+        if (Array.isArray(rawResults)) {
+          for (const row of rawResults as object[]) Object.freeze(row);
+          Object.freeze(rawResults);
+          observed++;
+        }
+      },
+    };
+    db.subscribers.push(subscriber);
+    try {
+      const query = scoped().select("item.label", "label");
+      const options = { limit: 1, noTotalCount: true };
+      const first = await byId.paginateRaw(query, options);
+      const window = await byId.paginateRawAround(query, {
+        ...options,
+        target: { id: 3 },
+      });
+      expect(first.nodes).toEqual([{ label: "item-1" }]);
+      expect(window?.nodes).toEqual([
+        { label: "item-2" },
+        { label: "item-3" },
+        { label: "item-4" },
+      ]);
+      expect(observed).toBe(4);
+    } finally {
+      db.subscribers.splice(db.subscribers.indexOf(subscriber), 1);
+    }
+  });
 
   it("continues both raw outer cursors through mixed directions, ties and NULLs with directional page limits", async () => {
     const paginator = new CursorPaginator(WindowItem, {

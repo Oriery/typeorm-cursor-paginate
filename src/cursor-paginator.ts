@@ -351,13 +351,16 @@ export class CursorPaginator<TEntity extends ObjectLiteral> {
     const rows = await query.getRawMany<Record<string, unknown>>();
     const hasMore =
       lookaheadLimit !== undefined && rows.length > lookaheadLimit;
-    if (hasMore) rows.pop();
-    const roots = rows.map((row) => {
+    const retained = hasMore ? rows.slice(0, -1) : rows;
+    const roots = retained.map((row) => {
       const values = orders.map((order, i) =>
         validateValue(row[aliases[i]], order),
       );
-      if (raw) for (const alias of aliases) delete row[alias];
-      return { row, values };
+      if (!raw) return { row, values };
+      // TypeORM subscribers can retain or freeze the original driver rows.
+      const projection = { ...row };
+      for (const alias of aliases) delete projection[alias];
+      return { row: projection, values };
     });
     return { roots, hasMore };
   }
