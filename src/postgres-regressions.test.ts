@@ -140,6 +140,18 @@ class PageNote {
   text!: string;
 }
 
+@Entity("sample")
+class Sample {
+  @PrimaryColumn("bigint", { name: "series_id" })
+  seriesId!: string;
+
+  @PrimaryColumn("numeric", { precision: 30, scale: 12 })
+  position!: string;
+
+  @Column("text")
+  name!: string;
+}
+
 const databaseUrl = process.env.PAGINATOR_POSTGRES_URL;
 const postgres = databaseUrl ? describe : describe.skip;
 
@@ -168,6 +180,7 @@ postgres("PostgreSQL core correctness (isolated database)", () => {
         PageLabel,
         PageArrayKey,
         PageJsonKey,
+        Sample,
       ],
       synchronize: true,
       extra: { options: "-c timezone=Europe/Berlin" },
@@ -731,7 +744,7 @@ postgres("PostgreSQL core correctness (isolated database)", () => {
     },
   );
 
-  it("bounds page queries and measures indexed probes and joined-row fan-out", async () => {
+  async function addBulkEvents() {
     await db.query(`
       INSERT INTO page_event
         (id, observed_at, happened_at, sequence, amount, label, score, "ownerId")
@@ -740,6 +753,10 @@ postgres("PostgreSQL core correctness (isolated database)", () => {
       FROM generate_series(100, 10100) AS id
     `);
     await db.query("ANALYZE page_event");
+  }
+
+  it("bounds page queries and measures indexed probes and joined-row fan-out", async () => {
+    await addBulkEvents();
     const paginator = new CursorPaginator(PageEvent, {
       orderBy: { id: "ASC" },
     });
@@ -821,6 +838,248 @@ postgres("PostgreSQL core correctness (isolated database)", () => {
     expect(secondRaw.totalCount).toBeNull();
     expect(queryLog).toHaveLength(2);
     expect(queryLog.some(({ sql }) => /COUNT\s*\(/i.test(sql))).toBe(false);
+  });
+
+  describe("target windows", () => {
+    it.each(["observedAt", "happenedAt"] as const)(
+      "uses the exact %s tuple for the target and both continuation cursors",
+      async (column) => {
+        const paginator = new CursorPaginator(PageEvent, {
+          orderBy: { [column]: "ASC", id: "DESC" },
+        });
+        const qb = db
+          .getRepository(PageEvent)
+          .createQueryBuilder("e")
+          .select("e.id");
+        // Exact order is 1, 2, 4, 3, 5, 6. IDs 2, 3 and 4 hydrate to the same millisecond.
+        const page = (await paginator.paginateAround(qb, {
+          target: { id: 3 },
+          limit: 1,
+        }))!;
+        expect(page.nodes).toEqual([{ id: 4 }, { id: 3 }, { id: 5 }]);
+        expect([page.hasPrevPage, page.hasNextPage, page.totalCount]).toEqual([
+          true,
+          true,
+          6,
+        ]);
+        const before = await paginator.paginate(qb, {
+          pageCursor: page.prevPageCursor,
+          limit: 2,
+        });
+        const after = await paginator.paginate(qb, {
+          pageCursor: page.nextPageCursor,
+          limit: 2,
+        });
+        expect(before.nodes).toEqual([{ id: 1 }, { id: 2 }]);
+        expect(after.nodes).toEqual([{ id: 6 }]);
+      },
+    );
+
+    it("resolves both exact numeric components of a composite target", async () => {
+      const series = ["9007199254740995", "9007199254740996"];
+      const positions = [
+        "123456789012345.000000000001",
+        "123456789012345.000000000002",
+        "123456789012345.000000000003",
+      ];
+      const samples = db.getRepository(Sample);
+      await samples.insert(
+        series.flatMap((seriesId, i) =>
+          positions.map((position, j) => ({
+            seriesId,
+            position,
+            name: ["a", "b"][i] + (j + 1),
+          })),
+        ),
+      );
+      const qb = samples.createQueryBuilder("s").select("s.name");
+      const paginator = new CursorPaginator(Sample, {
+        orderBy: { position: "DESC", seriesId: "ASC" },
+      });
+      const page = (await paginator.paginateAround(qb, {
+        target: { seriesId: series[1], position: positions[1] },
+        limit: 1,
+      }))!;
+      expect(page.nodes).toEqual([
+        { name: "a2" },
+        { name: "b2" },
+        { name: "a1" },
+      ]);
+      const before = await paginator.paginate(qb, {
+        pageCursor: page.prevPageCursor,
+        limit: 2,
+      });
+      const after = await paginator.paginate(qb, {
+        pageCursor: page.nextPageCursor,
+        limit: 2,
+      });
+      expect(before.nodes).toEqual([{ name: "a3" }, { name: "b3" }]);
+      expect(after.nodes).toEqual([{ name: "b1" }]);
+    });
+
+    it.each([
+      ["FIRST", 1, [1, 4], false, true],
+      ["FIRST", 4, [1, 4, 5], false, true],
+      ["LAST", 1, [3, 1, 4], true, false],
+      ["LAST", 4, [1, 4], true, false],
+    ] as const)(
+      "opens DESC NULLS %s around %i in a scoped raw projection",
+      async (nulls, id, expected, prev, next) => {
+        const paginator = new CursorPaginator(PageEvent, {
+          orderBy: { label: { direction: "DESC", nulls }, id: "ASC" },
+        });
+        const qb = db
+          .getRepository(PageEvent)
+          .createQueryBuilder("e")
+          .innerJoin("e.owner", "o", "o.id = :__paginator_0", {
+            __paginator_0: 1,
+          })
+          .select("e.id", "event_key")
+          .addSelect("o.name", "owner_name");
+        const original = qb.getQueryAndParameters();
+        const page = (await paginator.paginateRawAround<{
+          event_key: number;
+          owner_name: string;
+        }>(qb, {
+          target: { id },
+          limit: 1,
+          noTotalCount: true,
+        }))!;
+        expect(page.nodes).toEqual(
+          expected.map((event_key) => ({ event_key, owner_name: "allowed" })),
+        );
+        expect([page.hasPrevPage, page.hasNextPage, page.totalCount]).toEqual([
+          prev,
+          next,
+          null,
+        ]);
+        expect(page.prevPageCursor).toMatch(/^v3:/);
+        expect(page.nextPageCursor).toMatch(/^v3:/);
+        expect(queryLog).toHaveLength(3);
+        expect(qb.getQueryAndParameters()).toEqual(original);
+      },
+    );
+
+    it("gives missing, deleted and scoped-out targets the same lookup-only result", async () => {
+      const paginator = new CursorPaginator(PageEvent, {
+        orderBy: { id: "DESC" },
+      });
+      const qb = db
+        .getRepository(PageEvent)
+        .createQueryBuilder("e")
+        .where("e.id = :__paginator_0", { __paginator_0: 1 })
+        .orWhere("e.id = :__paginator_1", { __paginator_1: 2 });
+      const original = qb.getQueryAndParameters();
+      await db.getRepository(PageNote).delete({ eventId: 2 });
+      await db.getRepository(PageEvent).delete(2);
+      for (const id of [999, 2, 3]) {
+        queryLog.length = 0;
+        expect(
+          await paginator.paginateAround(qb, { target: { id }, limit: 10 }),
+        ).toBeNull();
+        expect(queryLog).toHaveLength(1);
+      }
+      const isolated = (await paginator.paginateAround(qb, {
+        target: { id: 1 },
+        limit: 10,
+      }))!;
+      expect(isolated.nodes.map((e) => e.id)).toEqual([1]);
+      expect([
+        isolated.hasPrevPage,
+        isolated.hasNextPage,
+        isolated.totalCount,
+      ]).toEqual([false, false, 1]);
+      expect(qb.getQueryAndParameters()).toEqual(original);
+    });
+
+    it("measures bounded neighbor and hydration reads at distant and short-sided targets", async () => {
+      await addBulkEvents();
+      const paginator = new CursorPaginator(PageEvent, {
+        orderBy: { id: "ASC" },
+      });
+      const qb = db
+        .getRepository(PageEvent)
+        .createQueryBuilder("e")
+        .leftJoinAndSelect("e.notes", "n")
+        .where("e.ownerId = :owner", { owner: 1 });
+      const ids = (first: number, count: number) =>
+        Array.from({ length: count }, (_, i) => first + i);
+      const cases = [
+        {
+          id: 9000,
+          previous: 11,
+          following: 11,
+          expected: ids(8990, 21),
+          joinedRows: 21,
+          noTotalCount: false,
+        },
+        {
+          id: 3,
+          previous: 2,
+          following: 11,
+          expected: [...ids(1, 5), ...ids(100, 8)],
+          joinedRows: 15,
+          noTotalCount: true,
+        },
+      ];
+      for (const {
+        id,
+        previous,
+        following,
+        expected,
+        joinedRows,
+        noTotalCount,
+      } of cases) {
+        queryLog.length = 0;
+        const page = (await paginator.paginateAround(qb, {
+          target: { id },
+          limit: 10,
+          noTotalCount,
+        }))!;
+        const reads = [...queryLog];
+        expect(page.nodes.map((e) => e.id)).toEqual(expected);
+        expect(page.nodes.find((e) => e.id === 1)?.notes.length).toBe(
+          expected.includes(1) ? 3 : undefined,
+        );
+        expect(page.hasPrevPage).toBe(previous > 10);
+        expect(page.hasNextPage).toBe(following > 10);
+        expect(page.totalCount).toBe(noTotalCount ? null : 10_006);
+
+        expect(reads).toHaveLength(noTotalCount ? 4 : 5);
+        expect(reads.some(({ sql }) => /\bOFFSET\b/i.test(sql))).toBe(false);
+        expect(reads.filter(({ sql }) => /COUNT\(/i.test(sql))).toHaveLength(
+          noTotalCount ? 0 : 1,
+        );
+        const [lookup] = reads;
+        expect(lookup.sql).toMatch(/"e"\."id" = \$\d+/);
+        expect(lookup.parameters).toContain(id);
+        const lookupRows = await db.query<unknown[]>(
+          lookup.sql,
+          lookup.parameters,
+        );
+        expect(lookupRows).toHaveLength(1);
+
+        const sides = reads.filter(({ sql }) => /LIMIT 11\b/.test(sql));
+        expect(sides).toHaveLength(2);
+        for (const [pred, count] of [
+          [/< \$\d+/, previous],
+          [/> \$\d+/, following],
+        ] as const) {
+          const side = sides.find(({ sql }) => pred.test(sql))!;
+          expect(side.parameters).toContain(id);
+          expect(
+            await db.query<unknown[]>(side.sql, side.parameters),
+          ).toHaveLength(count);
+        }
+        const hydrate = reads.find(({ sql }) => /AS "n_id"/.test(sql))!;
+        const hydrated = await db.query<{ e_id: number }[]>(
+          hydrate.sql,
+          hydrate.parameters,
+        );
+        expect(hydrated).toHaveLength(joinedRows);
+        expect([...new Set(hydrated.map((row) => row.e_id))]).toEqual(expected);
+      }
+    });
   });
 
   it("skips only the opposite entity probe while preserving default boolean types", async () => {

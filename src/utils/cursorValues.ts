@@ -161,11 +161,15 @@ function validDate(value: string, type: string, postgres: boolean): boolean {
 export function validateValue(
   value: unknown,
   spec: ValueColumn,
-  external: boolean,
+  errorCode:
+    | "INVALID_CURSOR"
+    | "INVALID_TARGET"
+    | "UNSUPPORTED_VALUE" = "UNSUPPORTED_VALUE",
 ): CursorValue {
   const { column, type, postgres } = spec;
   let valid = false;
-  if (value === null) valid = column.isNullable;
+  if (value === null)
+    valid = column.isNullable && errorCode !== "INVALID_TARGET";
   else if (integerTypes.includes(type)) {
     valid = typeof value === "number" && Number.isSafeInteger(value);
     if (valid && postgres) {
@@ -216,7 +220,7 @@ export function validateValue(
   }
   if (!valid) {
     throw new PaginationInputError(
-      external ? "INVALID_CURSOR" : "UNSUPPORTED_VALUE",
+      errorCode,
       `Unsupported boundary value for ${column.propertyPath} (${type})`,
     );
   }

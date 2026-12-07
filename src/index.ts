@@ -15,6 +15,7 @@ export { Base64Transformer } from "./transformers/base64-transformer";
 export { JsonTransformer } from "./transformers/json-transformer";
 export { CursorPaginator } from "./cursor-paginator";
 export type {
+  CursorPaginatorAroundParams,
   CursorPaginatorParams,
   CursorPaginatorPaginateParams,
 } from "./cursor-paginator";
