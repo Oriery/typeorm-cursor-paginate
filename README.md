@@ -134,7 +134,7 @@ Invalid inputs produce a `PaginationInputError` with a stable `code`. For exampl
 | Databases tested | PostgreSQL with `pg`; SQLite with `better-sqlite3`                                                   |
 | TypeScript       | 5.7.3+ within 5.x/6.x; NodeNext, Node16, legacy node and bundler resolution for Node-targeted builds |
 
-TypeORM 0.3.21 accepts `better-sqlite3` 8–11; TypeORM 1.0.0 requires 12. Install a driver accepted by your TypeORM version. Browser execution and other database engines are outside the support policy; the [query contract](docs/core-contract.md#supported-queries-and-ownership) describes accepted adapters and query shapes.
+TypeORM 0.3.21 accepts `better-sqlite3` 8–11. TypeORM 1.0.0 requires 12, and 1.1.4 accepts 12 or 13. Install a driver accepted by your TypeORM version. Browser execution and other database engines are outside the support policy; the [query contract](docs/core-contract.md#supported-queries-and-ownership) describes accepted adapters and query shapes.
 
 Named imports work in both module formats:
 

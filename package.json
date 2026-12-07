@@ -39,21 +39,21 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@swc/core": "^1.16.1",
+    "@swc/core": "^1.16.30",
     "@swc/jest": "^0.2.39",
     "@types/jest": "^30.0.0",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1",
-    "better-sqlite3": "^12.11.1",
-    "eslint": "^10.8.1",
-    "eslint-config-prettier": "^10.1.8",
-    "globals": "^17.11.0",
+    "better-sqlite3": "^13.2.0",
+    "eslint": "^10.16.0",
+    "eslint-config-prettier": "^10.1.9",
+    "globals": "^17.15.0",
     "jest": "^30.4.2",
     "pg": "^8.23.1",
-    "prettier": "^3.9.6",
-    "typeorm": "^1.1.0",
+    "prettier": "^3.10.2",
+    "typeorm": "^1.1.4",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.67.0"
+    "typescript-eslint": "^8.74.0"
   },
   "type": "commonjs",
   "exports": {
@@ -86,7 +86,7 @@
     "node": "^22.13.0 || ^24.11.0 || ^26.0.0"
   },
   "overrides": {
-    "minimatch": "11.0.9",
-    "glob": "14.0.6"
+    "minimatch": "11.0.10",
+    "glob": "14.0.8"
   }
 }

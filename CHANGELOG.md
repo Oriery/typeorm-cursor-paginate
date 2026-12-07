@@ -4,6 +4,7 @@
 
 - Open a scoped entity or raw result set at a complete root primary key with `CursorPaginator.paginateAround` or `paginateRawAround`. A missing, deleted or out-of-scope target returns `null`. Both methods accept the exported `CursorPaginatorAroundParams` type.
 - The required `limit` bounds neighbors independently on each side. A successful window includes its target, both checked availability flags and ordinary v3 cursors at the outer rows. Continue with the existing directional APIs. [Usage and example](docs/usage.md#open-a-window-around-a-known-record).
+- Update the development and CI fixtures to TypeORM 1.1.4 and better-sqlite3 13.2.0, and refresh the build, lint and formatting tools.
 
 ## 3.0.1
 
