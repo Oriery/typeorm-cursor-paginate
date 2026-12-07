@@ -62,7 +62,7 @@ jobs:
             typescript: "5"
           - node: 26.x
             typeorm: "1"
-            sqlite: 12.11.1
+            sqlite: 13.2.0
             typescript: "6"
     services:
       postgres:

@@ -53,7 +53,7 @@ Set `PACKAGE_KEEP_TMP=1` to retain the temporary consumer for investigation. A f
 
 The [CI matrix](.github/workflows/ci.yml) checks exact supported floors and current dependency branches on Node 24 and 26. Node 22 compatibility is checked during release preparation, including the 22.13.0 floor, but is not continuously tested in CI. The [README compatibility table](README.md#compatibility) is the public support policy.
 
-Keep TypeORM and SQLite driver versions compatible: TypeORM 0.3.21 uses `better-sqlite3` 11.10.0 in the floor fixture; TypeORM 1.0.0 uses 12.11.1. Do not bypass incompatible peers with `--force` or `--legacy-peer-deps`.
+Keep TypeORM and SQLite driver versions compatible: TypeORM 0.3.21 uses `better-sqlite3` 11.10.0 in the floor fixture; TypeORM 1.0.0 uses 12.11.1. The current TypeORM 1.x fixture uses better-sqlite3 13.2.0. Do not bypass incompatible peers with `--force` or `--legacy-peer-deps`.
 
 The packed consumer can select exact dependency versions independently of the development checkout:
 

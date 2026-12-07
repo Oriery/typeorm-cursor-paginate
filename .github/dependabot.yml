@@ -14,7 +14,7 @@ updates:
           - patch
           - minor
     ignore:
-      # TypeORM 1 accepts better-sqlite3 12; typescript-eslint accepts TypeScript <6.1.
+      # Review driver majors against TypeORM peer ranges. The lint tooling requires TypeScript <6.1.
       - dependency-name: "better-sqlite3"
         update-types: ["version-update:semver-major"]
       - dependency-name: "typescript"
