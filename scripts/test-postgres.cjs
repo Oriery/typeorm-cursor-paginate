@@ -74,7 +74,7 @@ async function main() {
     if (result.error) throw result.error;
     process.exitCode = result.status ?? 1;
   } finally {
-    if (container) command("docker", ["rm", "--force", container]);
+    if (container) command("docker", ["rm", "--force", "--volumes", container]);
   }
 }
 main().catch((error) => {

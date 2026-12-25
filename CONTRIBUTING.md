@@ -37,7 +37,7 @@ Update the documentation that owns the behavior: practical examples in the [usag
 
 ### PostgreSQL fixtures
 
-By default, `test:postgres` starts a disposable PostgreSQL 18 Docker container and removes it afterward. It runs the tests under a different process timezone from the database sessions to expose timezone-dependent behavior.
+By default, `test:postgres` starts a disposable PostgreSQL 18 Docker container and removes both the container and its anonymous data volume when the tests finish, even if they fail. It runs the tests under a different process timezone from the database sessions to expose timezone-dependent behavior.
 
 To use an existing test server, set `PAGINATOR_POSTGRES_URL` to a login with `CREATE DATABASE` permission. The suite creates a uniquely named database and drops it afterward; it does not reuse the server's application data.
 
